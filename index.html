@@ -98,6 +98,10 @@ input[type=range] { width: 100%; height: 32px; margin: 0; accent-color: var(--ac
   color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
   -webkit-user-select: text; user-select: text;
 }
+#font {
+  width: 100%; min-height: 36px; padding: 0 8px; font: inherit; font-size: 15px; color: var(--text);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+}
 #text:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .swatches { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); }
 .swatches > div { display: flex; gap: 8px; }
@@ -172,7 +176,9 @@ input[type=range] { width: 100%; height: 32px; margin: 0; accent-color: var(--ac
 
     <div class="panel" id="textPanel" hidden>
       <textarea id="text" rows="1" maxlength="120" placeholder="輸入文字，例如：西瓜皮椒草 現貨" aria-label="照片上的文字"></textarea>
+      <div class="row"><label for="font">字體</label><select id="font" aria-label="字體"></select><output></output></div>
       <div class="row"><label for="fs">字大小</label><input id="fs" type="range" min="2" max="16" step="0.5"><output id="fsOut"></output></div>
+      <div class="row"><label for="bh">底框高</label><input id="bh" type="range" min="3" max="40" step="0.5"><output id="bhOut"></output></div>
       <div class="row"><label for="bgOpacity">底透明</label><input id="bgOpacity" type="range" min="0" max="100" step="1"><output id="bgOpacityOut"></output></div>
       <div class="swatches"><span>底</span><div id="bgSwatches"></div><span>字</span><div id="colorSwatches"></div></div>
       <div class="chips" id="textChips">
@@ -197,9 +203,34 @@ const JPEG_QUALITY = 0.95;
 const MAX_PIXELS = 16_000_000;
 const STORE_KEY = 'watermark-settings';
 const TEXT_KEY = 'watermark-text-settings';
-const FONT = '"PingFang TC", "Noto Sans TC", "Microsoft JhengHei", "Heiti TC", sans-serif';
+const FALLBACK = '"PingFang TC", "Microsoft JhengHei", "Heiti TC", sans-serif';
+// 開源字體（Google Fonts，SIL OFL 授權）；第一次選用時才從網路載入，沒網路會退回系統字
+const FONTS = [
+  ['Noto Sans TC', '思源黑體', 'Noto+Sans+TC:wght@700'],
+  ['Noto Serif TC', '思源宋體', 'Noto+Serif+TC:wght@700'],
+  ['LXGW WenKai TC', '霞鶩文楷', 'LXGW+WenKai+TC:wght@700'],
+  ['Huninn', '粉圓', 'Huninn'],
+  ['Chiron GoRound TC', '寒蟬圓體', 'Chiron+GoRound+TC:wght@700'],
+  ['Iansui', '芫荽', 'Iansui'],
+  ['Chocolate Classical Sans', '朱古力黑體', 'Chocolate+Classical+Sans'],
+];
+const fontFamily = name => `"${name}", ${FALLBACK}`;
+const fontsLoaded = new Set();
+function ensureFont(name, text) {
+  const def = FONTS.find(f => f[0] === name);
+  if (!def) return Promise.resolve();
+  if (!fontsLoaded.has(name)) {
+    fontsLoaded.add(name);
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = `https://fonts.googleapis.com/css2?family=${def[2]}&display=swap`;
+    document.head.append(link);
+  }
+  const wait = new Promise(r => setTimeout(r, 4000));
+  return Promise.race([document.fonts.load(`700 40px "${name}"`, text || '字').catch(() => {}), wait]);
+}
 // 文字條的預設：白底 75%、黑字，靠近上方（像商品主圖的標題條）
-const TEXT_DEFAULT = { fs: 0.075, cy: 0.16, bg: '#ffffff', bgOpacity: 0.75, color: '#000000' };
+const TEXT_DEFAULT = { fs: 0.075, bh: 0.158, font: 'Noto Sans TC', cy: 0.16, bg: '#ffffff', bgOpacity: 0.75, color: '#000000' };
 const BG_CHOICES = [['白', '#ffffff'], ['黑', '#000000'], ['無', null]];
 const COLOR_CHOICES = [['黑', '#000000'], ['白', '#ffffff'], ['綠', '#2f7d32'], ['紅', '#d32f2f']];
 
@@ -231,8 +262,8 @@ function loadTextStyle() {
   return { ...TEXT_DEFAULT };
 }
 
-function rememberTextStyle({ fs, cy, bg, bgOpacity, color }) {
-  try { localStorage.setItem(TEXT_KEY, JSON.stringify({ fs, cy, bg, bgOpacity, color })); } catch {}
+function rememberTextStyle({ fs, bh, font, cy, bg, bgOpacity, color }) {
+  try { localStorage.setItem(TEXT_KEY, JSON.stringify({ fs, bh, font, cy, bg, bgOpacity, color })); } catch {}
 }
 
 const measureCtx = document.createElement('canvas').getContext('2d');
@@ -242,11 +273,11 @@ function bandLayout(t, aspect) {
   const lines = (t.text || '').split('\n').map(s => s.trimEnd());
   while (lines.length && !lines[lines.length - 1]) lines.pop();
   if (!lines.length || !lines.some(Boolean)) return null;
-  measureCtx.font = `700 100px ${FONT}`;
+  measureCtx.font = `700 100px ${fontFamily(t.font)}`;
   const widest = Math.max(...lines.map(s => measureCtx.measureText(s).width)) / 100; // 以字大小 1 計
   const fs = Math.min(t.fs, 0.94 / Math.max(widest, 0.01)); // 太長就自動縮小，不會切到字
   const lineH = fs * 1.25;
-  const height = lines.length * lineH + fs * 0.85;
+  const height = t.bh;
   const half = height * aspect / 2; // 以照片高度的比例計
   const cy = Math.min(1 - half, Math.max(half, t.cy));
   return { lines, fs, lineH, height, cy };
@@ -264,7 +295,7 @@ function drawBand(ctx, w, h, t) {
     ctx.restore();
   }
   ctx.save();
-  ctx.font = `700 ${L.fs * w}px ${FONT}`;
+  ctx.font = `700 ${L.fs * w}px ${fontFamily(t.font)}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = t.color;
@@ -326,6 +357,9 @@ function paintBand() {
   if ($('text').value !== t.text) $('text').value = t.text;
   $('text').rows = Math.min(3, Math.max(1, t.text.split('\n').length));
   $('fs').value = Math.round(t.fs * 200) / 2;
+  $('bh').value = Math.round(t.bh * 200) / 2;
+  $('bhOut').textContent = `${Math.round(t.bh * 200) / 2}%`;
+  $('font').value = t.font;
   $('fsOut').textContent = `${Math.round(t.fs * 200) / 2}%`;
   $('bgOpacity').value = Math.round(t.bgOpacity * 100);
   $('bgOpacityOut').textContent = `${Math.round(t.bgOpacity * 100)}%`;
@@ -409,6 +443,7 @@ function select(p) {
   fitFrame();
   clampToPhoto(p);
   paintLogo();
+  ensureFont(p.t.font, p.t.text).then(() => { if (current === p) paintLogo(); });
 }
 
 function removePhoto(p) {
@@ -491,6 +526,7 @@ async function renderPhoto(p) {
   const ctx = canvas.getContext('2d');
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(img, 0, 0, w, h);
+  await ensureFont(p.t.font, p.t.text);
   drawBand(ctx, w, h, p.t);
   const logoW = p.scale * w, logoH = logoW / logoRatio();
   ctx.globalAlpha = p.opacity;
@@ -673,8 +709,18 @@ $('text').oninput = e => {
   current.t.text = e.target.value;
   e.target.rows = Math.min(3, Math.max(1, e.target.value.split('\n').length));
   textChanged();
+  const p = current;
+  ensureFont(p.t.font, p.t.text).then(() => { if (current === p) paintLogo(); });
 };
 $('fs').oninput = e => { current.t.fs = e.target.value / 100; textChanged(); };
+$('bh').oninput = e => { current.t.bh = e.target.value / 100; textChanged(); };
+for (const [name, label] of FONTS) $('font').add(new Option(label, name));
+$('font').onchange = async e => {
+  current.t.font = e.target.value;
+  textChanged();
+  await ensureFont(current.t.font, current.t.text);
+  if (current) paintLogo();
+};
 $('bgOpacity').oninput = e => { current.t.bgOpacity = e.target.value / 100; textChanged(); };
 for (const btn of document.querySelectorAll('[data-pos]')) {
   btn.onclick = () => { current.t.cy = Number(btn.dataset.pos); textChanged(); };
