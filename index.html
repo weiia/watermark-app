@@ -55,7 +55,8 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
 
 #stage { position: relative; display: flex; align-items: center; justify-content: center; min-height: 0; touch-action: none; }
 #frame { position: relative; line-height: 0; }
-#photo { width: 100%; height: 100%; display: block; pointer-events: none; -webkit-user-drag: none; }
+#photo { width: 100%; height: 100%; display: block; object-fit: cover; pointer-events: none; -webkit-user-drag: none; }
+#frame.cropped { cursor: move; }
 #logo {
   position: absolute; transform: translate(-50%, -50%);
   cursor: grab; touch-action: none; -webkit-user-drag: none;
@@ -86,6 +87,15 @@ input[type=range] { width: 100%; height: 32px; margin: 0; accent-color: var(--ac
   background: var(--panel); border: 1px solid var(--line); border-radius: 10px; cursor: pointer;
 }
 .chip[hidden] { display: none; }
+.chip[aria-pressed=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.note { margin: 0; font-size: 13px; color: var(--danger); }
+.note[hidden] { display: none; }
+#update {
+  position: fixed; left: 16px; right: 16px; top: calc(env(safe-area-inset-top) + 56px); z-index: 10; min-height: 44px;
+  font: inherit; font-size: 15px; font-weight: 600; color: var(--accent-ink); background: var(--accent);
+  border: 0; border-radius: 12px; box-shadow: 0 4px 16px rgba(0, 0, 0, .4); cursor: pointer;
+}
+#update[hidden] { display: none; }
 .chips > .chip { min-width: 0; padding: 0 4px; }
 .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; background: var(--panel); border-radius: 12px; }
 .tab {
@@ -140,6 +150,7 @@ input[type=range] { width: 100%; height: 32px; margin: 0; accent-color: var(--ac
 </style>
 </head>
 <body>
+<button id="update" type="button" hidden>有新版本，點這裡更新</button>
 <div class="app">
   <header>
     <h1>珍奇浮水印</h1>
@@ -164,6 +175,11 @@ input[type=range] { width: 100%; height: 32px; margin: 0; accent-color: var(--ac
   </main>
 
   <section id="controls" hidden>
+    <div class="chips" id="ratios" role="group" aria-label="裁切比例">
+      <button class="chip" data-ratio="" type="button" aria-pressed="true">原比例</button>
+      <button class="chip" data-ratio="1" type="button" aria-pressed="false">1:1</button>
+      <button class="chip" data-ratio="0.8" type="button" aria-pressed="false">4:5</button>
+    </div>
     <div class="tabs" role="tablist">
       <button class="tab" id="tabLogo" role="tab" type="button" aria-selected="true">Logo</button>
       <button class="tab" id="tabText" role="tab" type="button" aria-selected="false">文字</button>
@@ -182,6 +198,7 @@ input[type=range] { width: 100%; height: 32px; margin: 0; accent-color: var(--ac
     <div class="panel" id="textPanel" hidden>
       <textarea id="text" rows="1" maxlength="120" placeholder="輸入文字，例如：西瓜皮椒草 現貨" aria-label="照片上的文字"></textarea>
       <div class="row"><label for="font">字體</label><select id="font" aria-label="字體"></select><output></output></div>
+      <p class="note" id="fontWarn" role="status" hidden>字體沒載到（可能收訊不好），現在用手機內建字。</p>
       <div class="row"><label for="fs">字大小</label><input id="fs" type="range" min="2" max="16" step="0.5"><output id="fsOut"></output></div>
       <div class="row"><label for="bh">底框高</label><input id="bh" type="range" min="3" max="40" step="0.5"><output id="bhOut"></output></div>
       <div class="row"><label for="bgOpacity">底透明</label><input id="bgOpacity" type="range" min="0" max="100" step="1"><output id="bgOpacityOut"></output></div>
@@ -220,19 +237,42 @@ const FONTS = [
   ['Chocolate Classical Sans', '朱古力黑體', 'Chocolate+Classical+Sans'],
 ];
 const fontFamily = name => `"${name}", ${FALLBACK}`;
-const fontsLoaded = new Set();
-function ensureFont(name, text) {
+const fontSheets = new Map();
+function fontSheet(name) {
   const def = FONTS.find(f => f[0] === name);
-  if (!def) return Promise.resolve();
-  if (!fontsLoaded.has(name)) {
-    fontsLoaded.add(name);
-    const link = document.createElement('link');
-    link.rel = 'stylesheet';
-    link.href = `https://fonts.googleapis.com/css2?family=${def[2]}&display=swap`;
-    document.head.append(link);
+  if (!def) return Promise.reject(new Error('unknown font'));
+  if (!fontSheets.has(name)) {
+    fontSheets.set(name, new Promise((resolve, reject) => {
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = `https://fonts.googleapis.com/css2?family=${def[2]}&display=swap`;
+      link.onload = resolve;
+      link.onerror = () => { link.remove(); fontSheets.delete(name); reject(new Error('font css')); }; // 下次再試
+      document.head.append(link);
+    }));
   }
-  const wait = new Promise(r => setTimeout(r, 4000));
-  return Promise.race([document.fonts.load(`700 40px "${name}"`, text || '字').catch(() => {}), wait]);
+  return fontSheets.get(name);
+}
+
+// 回傳字體有沒有真的載到；等超過 4 秒就先當作沒有
+function ensureFont(name, text) {
+  const load = fontSheet(name)
+    .then(() => document.fonts.load(`700 40px "${name}"`, text || '字'))
+    .then(faces => faces.length > 0)
+    .catch(() => false);
+  const wait = new Promise(r => setTimeout(r, 4000, false));
+  return Promise.race([load, wait]);
+}
+
+// 只有照片上真的有字時才提醒
+async function checkFont() {
+  const p = current;
+  if (!p || !p.t.text.trim()) { $('fontWarn').hidden = true; return; }
+  const { font, text } = p.t;
+  const ok = await ensureFont(font, text);
+  if (current !== p || p.t.font !== font || p.t.text !== text) return;
+  $('fontWarn').hidden = ok;
+  paintLogo();
 }
 // 文字條的預設：白底 75%、黑字，靠近上方（像商品主圖的標題條）
 const TEXT_DEFAULT = { fs: 0.075, bh: 0.158, font: 'Noto Sans TC', cy: 0.16, bg: '#ffffff', bgOpacity: 0.75, color: '#000000' };
@@ -247,6 +287,9 @@ let photos = [];
 let current = null;
 let pendingFiles = null;
 let saved = false; // 目前這批照片存過了沒，決定按「完成」時要不要先問
+let ratio = null; // 裁切比例（寬/高），null 是原比例；整批照片共用
+let batchStart = 0; // 照片多時分批存，這是下一批的第一張
+const BATCH = 10;
 
 function loadSettings() {
   try {
@@ -391,6 +434,7 @@ function textChanged() {
 
 function clearPending() {
   pendingFiles = null;
+  batchStart = 0;
   saved = false;
   setStatus('');
   updateSaveLabel();
@@ -402,7 +446,9 @@ function setStatus(text, isError = false) {
 }
 
 function updateSaveLabel() {
+  const range = `第 ${batchStart + 1}–${Math.min(batchStart + BATCH, photos.length)} 張`;
   if (pendingFiles) saveBtn.textContent = '照片準備好了，點這裡儲存';
+  else if (photos.length > BATCH) saveBtn.textContent = `存${range}（共 ${photos.length} 張）`;
   else saveBtn.textContent = photos.length > 1 ? `全部 ${photos.length} 張存到照片` : '存到照片';
 }
 
@@ -444,14 +490,35 @@ function refreshLayout() {
   updateSaveLabel();
 }
 
+// p.width / p.height 是裁切後的大小，Logo 和文字的位置都以它為準
+function applyRatio(p) {
+  const source = p.srcWidth / p.srcHeight;
+  p.width = !ratio || source <= ratio ? p.srcWidth : Math.round(p.srcHeight * ratio);
+  p.height = !ratio || source >= ratio ? p.srcHeight : Math.round(p.srcWidth / ratio);
+}
+
+function paintCrop() {
+  photo.style.objectPosition = `${current.ox * 100}% ${current.oy * 100}%`;
+  frame.classList.toggle('cropped', ratio !== null);
+  for (const b of $('ratios').children) b.setAttribute('aria-pressed', (Number(b.dataset.ratio) || null) === ratio);
+}
+
+function setRatio(value) {
+  ratio = value;
+  for (const p of photos) { applyRatio(p); clampToPhoto(p); }
+  clearPending();
+  select(current);
+}
+
 function select(p) {
   current = p;
   photo.src = p.url;
   refreshLayout();
   fitFrame();
+  paintCrop();
   clampToPhoto(p);
   paintLogo();
-  ensureFont(p.t.font, p.t.text).then(() => { if (current === p) paintLogo(); });
+  checkFont();
 }
 
 function removePhoto(p) {
@@ -495,12 +562,14 @@ async function addFiles(fileList) {
   const textStyle = loadTextStyle();
   let failed = 0;
   let first = null;
+  if (!photos.length) ratio = null;
   for (const file of fileList) {
     if (file.type && !file.type.startsWith('image/')) { failed++; continue; }
     const url = URL.createObjectURL(file);
     try {
       const img = await loadImage(url);
-      const entry = { file, url, width: img.naturalWidth, height: img.naturalHeight, ...defaults, t: { ...textStyle, text: '' } };
+      const entry = { file, url, srcWidth: img.naturalWidth, srcHeight: img.naturalHeight, ox: 0.5, oy: 0.5, ...defaults, t: { ...textStyle, text: '' } };
+      applyRatio(entry);
       clampToPhoto(entry);
       photos.push(entry);
       first = first || entry;
@@ -541,6 +610,7 @@ function scaledLogo(width, height) {
 
 async function renderPhoto(p) {
   const img = await loadImage(p.url);
+  const sx = (p.srcWidth - p.width) * p.ox, sy = (p.srcHeight - p.height) * p.oy;
   const shrink = Math.min(1, Math.sqrt(MAX_PIXELS / (p.width * p.height)));
   const w = Math.round(p.width * shrink), h = Math.round(p.height * shrink);
   const canvas = document.createElement('canvas');
@@ -548,8 +618,8 @@ async function renderPhoto(p) {
   canvas.height = h;
   const ctx = canvas.getContext('2d');
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(img, 0, 0, w, h);
-  await ensureFont(p.t.font, p.t.text);
+  ctx.drawImage(img, sx, sy, p.width, p.height, 0, 0, w, h);
+  const fontOk = !p.t.text.trim() || await ensureFont(p.t.font, p.t.text);
   drawBand(ctx, w, h, p.t);
   const logoW = p.scale * w, logoH = logoW / logoRatio();
   ctx.globalAlpha = p.opacity;
@@ -559,7 +629,7 @@ async function renderPhoto(p) {
   const blob = await new Promise(resolve => canvas.toBlob(resolve, type, JPEG_QUALITY));
   canvas.width = canvas.height = 0;
   if (!blob) throw new Error('canvas');
-  return { file: new File([blob], name, { type }), shrunk: shrink < 1 };
+  return { file: new File([blob], name, { type }), shrunk: shrink < 1, fontOk };
 }
 
 function downloadFiles(files) {
@@ -577,18 +647,16 @@ async function deliver(files) {
   const canShare = matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files });
   if (!canShare) {
     downloadFiles(files);
-    saved = true;
     setStatus(`已下載 ${files.length} 張`);
-    return true;
+    return 'done';
   }
   try {
     await navigator.share({ files });
-    saved = true;
     setStatus('存好了，按右上角「完成」可以換下一批');
-    return true;
+    return 'done';
   } catch (error) {
-    if (error.name === 'AbortError') { setStatus('已取消，照片還沒存'); return true; }
-    if (error.name === 'NotAllowedError') return false;
+    if (error.name === 'AbortError') { setStatus('已取消，照片還沒存'); return 'cancel'; }
+    if (error.name === 'NotAllowedError') return 'retry';
     throw error;
   }
 }
@@ -596,15 +664,32 @@ async function deliver(files) {
 saveBtn.onclick = async () => {
   saveBtn.disabled = $('done').disabled = true;
   try {
+    let notes = [];
     if (!pendingFiles) {
-      setStatus('處理中…');
       const results = [];
-      for (const p of photos) results.push(await renderPhoto(p));
+      const batch = photos.slice(batchStart, batchStart + BATCH);
+      for (const [i, p] of batch.entries()) {
+        setStatus(`處理中… ${batchStart + i + 1}/${photos.length}`);
+        results.push(await renderPhoto(p));
+      }
       pendingFiles = results.map(r => r.file);
-      if (results.some(r => r.shrunk)) setStatus('照片太大，已縮到 1600 萬像素');
+      if (results.some(r => r.shrunk)) notes.push('照片太大，已縮到 1600 萬像素');
+      if (results.some(r => !r.fontOk)) notes.push('字體沒載到，用了手機內建字');
+      setStatus(notes.join('；'));
     }
     // 處理太久時 Safari 不准直接開分享表，要請使用者再按一次
-    if (await deliver(pendingFiles)) pendingFiles = null;
+    const result = await deliver(pendingFiles);
+    if (result === 'done') {
+      batchStart += pendingFiles.length;
+      pendingFiles = null;
+      if (batchStart >= photos.length) {
+        batchStart = 0;
+        saved = true;
+      } else {
+        setStatus(`已存 ${batchStart}/${photos.length} 張，請再按一次存下一批`);
+      }
+      if (notes.length) setStatus(`${statusEl.textContent}（${notes.join('；')}）`);
+    }
   } catch {
     pendingFiles = null;
     setStatus('存檔失敗，可能是照片太大或記憶體不足，請少選幾張再試', true);
@@ -647,6 +732,9 @@ stage.addEventListener('pointerdown', e => {
     const rect = frame.getBoundingClientRect();
     drag = { kind: 'band', dy: e.clientY - (rect.top + current.t.cy * rect.height) };
     e.preventDefault();
+  } else if (pointers.size === 1 && ratio !== null) {
+    drag = { kind: 'crop', x: e.clientX, y: e.clientY, ox: current.ox, oy: current.oy };
+    e.preventDefault();
   } else if (pointers.size === 2) {
     drag = null;
     pinch = { distance: pinchDistance(), scale: textTab() ? current.t.fs : current.scale };
@@ -665,6 +753,15 @@ stage.addEventListener('pointermove', e => {
       current.scale = pinch.scale * ratio;
       changed();
     }
+  } else if (drag?.kind === 'crop') {
+    // 照片在框裡能移動的距離（螢幕像素）；為 0 的方向沒得移
+    const scale = frame.clientWidth / current.width;
+    const roomX = (current.srcWidth - current.width) * scale, roomY = (current.srcHeight - current.height) * scale;
+    const clamp = v => Math.min(1, Math.max(0, v));
+    if (roomX > 0.5) current.ox = clamp(drag.ox - (e.clientX - drag.x) / roomX);
+    if (roomY > 0.5) current.oy = clamp(drag.oy - (e.clientY - drag.y) / roomY);
+    paintCrop();
+    clearPending();
   } else if (drag?.kind === 'band') {
     const rect = frame.getBoundingClientRect();
     current.t.cy = (e.clientY - drag.dy - rect.top) / rect.height;
@@ -730,13 +827,15 @@ function showTab(name) {
 $('tabLogo').onclick = () => showTab('logo');
 $('tabText').onclick = () => showTab('text');
 $('done').onclick = finish;
+for (const btn of $('ratios').children) btn.onclick = () => setRatio(Number(btn.dataset.ratio) || null);
+document.fonts.addEventListener('loadingdone', () => { if (current) paintLogo(); });
+window.addEventListener('online', checkFont);
 
 $('text').oninput = e => {
   current.t.text = e.target.value;
   e.target.rows = Math.min(3, Math.max(1, e.target.value.split('\n').length));
   textChanged();
-  const p = current;
-  ensureFont(p.t.font, p.t.text).then(() => { if (current === p) paintLogo(); });
+  checkFont();
 };
 $('fs').oninput = e => { current.t.fs = e.target.value / 100; textChanged(); };
 $('bh').oninput = e => { current.t.bh = e.target.value / 100; textChanged(); };
@@ -744,8 +843,7 @@ for (const [name, label] of FONTS) $('font').add(new Option(label, name));
 $('font').onchange = async e => {
   current.t.font = e.target.value;
   textChanged();
-  await ensureFont(current.t.font, current.t.text);
-  if (current) paintLogo();
+  await checkFont();
 };
 $('bgOpacity').oninput = e => { current.t.bgOpacity = e.target.value / 100; textChanged(); };
 for (const btn of document.querySelectorAll('[data-pos]')) {
@@ -792,8 +890,18 @@ new ResizeObserver(fitFrame).observe(stage);
 logo.addEventListener('load', () => { if (current) changed(); });
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
-  navigator.serviceWorker.register('sw.js');
+  // 新版接手時顯示提示；第一次安裝（原本沒有舊版）不用顯示
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController) $('update').hidden = false; });
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    // 從主畫面切回來時也檢查一次
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+  });
 }
+$('update').onclick = () => {
+  if (photos.length && !saved && !confirm('更新會清掉還沒存的照片，確定嗎？')) return;
+  location.reload();
+};
 </script>
 </body>
 </html>
