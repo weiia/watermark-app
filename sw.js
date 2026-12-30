@@ -1,5 +1,5 @@
 // 改了網頁內容時，把版本號加一，手機才會換成新版
-const CACHE = 'watermark-v5';
+const CACHE = 'watermark-v6';
 const FILES = ['./', 'index.html', 'logo.png', 'manifest.webmanifest', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', event => {

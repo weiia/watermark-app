@@ -66,6 +66,14 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
 #band { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 #logo:focus-visible { outline: 2px solid var(--accent); }
 #logo.dragging { cursor: grabbing; }
+/* 拖動時的對齊線：白色是九宮格，綠色是中央十字；只在畫面上，不會存進照片 */
+#guides {
+  position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; fill: none; visibility: hidden;
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, .8));
+}
+#guides path { stroke: rgba(255, 255, 255, .85); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+#guides path.cross { stroke: var(--accent); stroke-width: 1.5px; }
+#frame.guiding #guides { visibility: visible; }
 
 #empty {
   width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -171,6 +179,10 @@ input[type=range] { width: 100%; height: 32px; margin: 0; accent-color: var(--ac
       <img id="photo" alt="">
       <canvas id="band" aria-hidden="true"></canvas>
       <img id="logo" src="logo.png" alt="Logo，可拖曳或用方向鍵移動" tabindex="0" draggable="false">
+      <svg id="guides" viewBox="0 0 6 6" preserveAspectRatio="none" aria-hidden="true">
+        <path d="M2 0V6M4 0V6M0 2H6M0 4H6"/>
+        <path class="cross" d="M3 0V6M0 3H6"/>
+      </svg>
     </div>
   </main>
 
@@ -739,6 +751,7 @@ stage.addEventListener('pointerdown', e => {
     drag = null;
     pinch = { distance: pinchDistance(), scale: textTab() ? current.t.fs : current.scale };
   }
+  frame.classList.toggle('guiding', !!(drag || pinch));
 });
 
 stage.addEventListener('pointermove', e => {
@@ -780,6 +793,7 @@ function endPointer(e) {
   if (!pointers.size) {
     drag = null;
     logo.classList.remove('dragging');
+    frame.classList.remove('guiding');
   }
 }
 stage.addEventListener('pointerup', endPointer);
