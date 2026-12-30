@@ -50,6 +50,8 @@ h1 { font-size: 17px; font-weight: 600; margin: 0; }
   color: var(--accent); font: inherit; font-size: 15px; background: none; border: 0; cursor: pointer;
 }
 .ghost[hidden] { display: none; }
+.ghost:disabled { opacity: .5; }
+.actions { display: flex; gap: 20px; }
 
 #stage { position: relative; display: flex; align-items: center; justify-content: center; min-height: 0; touch-action: none; }
 #frame { position: relative; line-height: 0; }
@@ -141,7 +143,10 @@ input[type=range] { width: 100%; height: 32px; margin: 0; accent-color: var(--ac
 <div class="app">
   <header>
     <h1>珍奇浮水印</h1>
-    <label class="ghost" id="add" hidden>加照片<input class="sr-only" id="pick2" type="file" accept="image/*" multiple></label>
+    <div class="actions">
+      <label class="ghost" id="add" hidden>加照片<input class="sr-only" id="pick2" type="file" accept="image/*" multiple></label>
+      <button class="ghost" id="done" type="button" hidden>完成</button>
+    </div>
   </header>
 
   <main id="stage">
@@ -241,6 +246,7 @@ const saveBtn = $('save'), statusEl = $('status');
 let photos = [];
 let current = null;
 let pendingFiles = null;
+let saved = false; // 目前這批照片存過了沒，決定按「完成」時要不要先問
 
 function loadSettings() {
   try {
@@ -385,6 +391,7 @@ function textChanged() {
 
 function clearPending() {
   pendingFiles = null;
+  saved = false;
   setStatus('');
   updateSaveLabel();
 }
@@ -431,6 +438,7 @@ function refreshLayout() {
   frame.hidden = !has;
   $('controls').hidden = !has;
   $('add').hidden = !has;
+  $('done').hidden = !has;
   $('applyAll').hidden = photos.length < 2;
   renderThumbs();
   updateSaveLabel();
@@ -461,6 +469,18 @@ function removePhoto(p) {
   }
 }
 
+// 結束這一批：清掉所有照片，回到選照片的畫面（Logo 和文字樣式的設定會保留）
+function finish() {
+  if (!saved && !confirm('照片還沒存，確定要清掉嗎？')) return;
+  for (const p of photos) URL.revokeObjectURL(p.url);
+  photos = [];
+  current = null;
+  photo.removeAttribute('src');
+  clearPending();
+  showTab('logo');
+  refreshLayout();
+}
+
 function loadImage(url) {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -489,7 +509,10 @@ async function addFiles(fileList) {
       failed++;
     }
   }
-  if (first) select(first);
+  if (first) {
+    saved = false;
+    select(first);
+  }
   if (failed) setStatus(`有 ${failed} 個檔案打不開，已略過`, true);
 }
 
@@ -554,12 +577,14 @@ async function deliver(files) {
   const canShare = matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files });
   if (!canShare) {
     downloadFiles(files);
+    saved = true;
     setStatus(`已下載 ${files.length} 張`);
     return true;
   }
   try {
     await navigator.share({ files });
-    setStatus('完成');
+    saved = true;
+    setStatus('存好了，按右上角「完成」可以換下一批');
     return true;
   } catch (error) {
     if (error.name === 'AbortError') { setStatus('已取消，照片還沒存'); return true; }
@@ -569,7 +594,7 @@ async function deliver(files) {
 }
 
 saveBtn.onclick = async () => {
-  saveBtn.disabled = true;
+  saveBtn.disabled = $('done').disabled = true;
   try {
     if (!pendingFiles) {
       setStatus('處理中…');
@@ -584,7 +609,7 @@ saveBtn.onclick = async () => {
     pendingFiles = null;
     setStatus('存檔失敗，可能是照片太大或記憶體不足，請少選幾張再試', true);
   }
-  saveBtn.disabled = false;
+  saveBtn.disabled = $('done').disabled = false;
   updateSaveLabel();
 };
 
@@ -704,6 +729,7 @@ function showTab(name) {
 }
 $('tabLogo').onclick = () => showTab('logo');
 $('tabText').onclick = () => showTab('text');
+$('done').onclick = finish;
 
 $('text').oninput = e => {
   current.t.text = e.target.value;
